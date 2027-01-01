@@ -2,10 +2,10 @@
 
 A mod for GTA VI build 1.0.2.1 (offline, single player), loaded as a DLL by Vodka Continued.
 
-- **Minimap:** hidden in a vehicle until D-pad down is pressed.
+- **Minimap:** hidden in a vehicle until D-pad down is pressed. It also shows while you are wanted by the police (`ShowWhenWanted` in the settings).
 - **Destination marker:** the marker of your destination, or of the running mission's route, is drawn at any distance.
 
-**Status:** early version. It passes its offline checks and worked in one short drive in the game (one car, own destination). Mission routes, boats, aircraft, bikes and long sessions are untested. It changes game code in memory, so crashes are possible: back up your save first. On any other build it should change nothing.
+**Status:** early version. It passes its offline checks and worked in short drives in the game, including one chase at one star. Higher wanted levels, mission routes, boats, aircraft, bikes and long sessions are untested there. It changes game code in memory, so crashes are possible: back up your save first. On any other build it should change nothing.
 
 ## AI disclaimer
 

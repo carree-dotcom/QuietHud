@@ -21,6 +21,7 @@ static void check(const char* what, double got, double want)
 alignas(16) static u8 control[0x40], ped[0x100], occupancy[0x1000], pools[0x500], gps[0x40], target[0x40], node[0x40];
 alignas(16) static u8 normal_set[0x80], held_set[0x80], component[0x50], widget[0x80], blip[0x160], item[0x20], entry[0x20], walk[0x20];
 static std::uint16_t ids[0x100];
+alignas(16) static u8 law[0x6000];
 static u8 mode_info[8];
 static void* items[1];
 static u8* slots;
@@ -58,6 +59,7 @@ int main(int argc, char** argv)
     set<u32>(ped, 0x9C, 0x60000);
     set<u32>(base, 0xABBEECC, 0); set<void*>(base, 0xABBEED8, ids); set<void*>(base, 0xABBEEE8, pools);
     set<u64>(pools, 0x478, 0x1000); set<void*>(pools, 0x470, occupancy);
+    set<u64>(pools, 0x4A8, sizeof law); set<void*>(pools, 0x4A0, law); set<u32>(law, 0x56F0, 0x1FFFF); // no police incident
     slots = static_cast<u8*>(calloc(2, 0x2FB90));
     set<void*>(base, 0x7BC7E88, gps); set<void*>(gps, 0x30, slots);
     set<void*>(slots, 0x2FA00, target); target[8] = 2; set<u32>(target, 0x18, 0x1234);
@@ -81,6 +83,7 @@ int main(int argc, char** argv)
     with(4); check("marker at 1100 m, D-pad down held", opacity(1100), 1); with(0);
     check("minimap state", minimap(4), 4);
 
+    char ini[MAX_PATH]; lstrcpynA(ini, argv[2], MAX_PATH); lstrcpyA(ini + lstrlenA(ini) - 3, "ini");
     if (!LoadLibraryA(argv[2])) { std::printf("cannot load the mod: %lu\n", GetLastError()); return 2; }
     for (int i = 0; i < 100 && base[0x2A57410] != 0xE9; ++i) Sleep(50);
     std::printf("-- with the mod\n");
@@ -91,6 +94,17 @@ int main(int argc, char** argv)
     occupancy[0x10] = 0x20; set<void*>(occupancy, 0x898, ped);
     check("minimap, driving", minimap(4), 8);
     check("minimap, driving, in a menu (game hides it)", minimap(2), 2);
+    for (int stars = 1; stars <= 6; ++stars) {
+        char text[64]; std::snprintf(text, sizeof text, "minimap, driving, wanted level %d", stars);
+        set<int>(law, 0x5F2C, stars); check(text, minimap(4), 4);
+    }
+    check("minimap, driving, wanted, in a menu (game hides it)", minimap(2), 2);
+    WritePrivateProfileStringA("Minimap", "ShowWhenWanted", "0", ini); Sleep(2300);
+    check("minimap, driving, wanted, setting off", minimap(4), 8);
+    WritePrivateProfileStringA("Minimap", "ShowWhenWanted", "1", ini); Sleep(2300);
+    check("minimap, driving, wanted, setting on again", minimap(4), 4);
+    set<int>(law, 0x5F2C, 0);
+    check("minimap, driving, no longer wanted", minimap(4), 8);
     for (u32 m = 1; m <= 5; ++m) {
         char text[64]; std::snprintf(text, sizeof text, "minimap, driving, reveal state %u", m);
         with(m); check(text, minimap(4), m == 1 || m == 2 || m == 4 ? 4 : 8);

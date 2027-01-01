@@ -1,6 +1,6 @@
 // QuietHud: two HUD changes for GTA VI build 1.0.2.1 (offline, single player).
 //
-//  1. In a vehicle the minimap is hidden until D-pad down reveals the HUD.
+//  1. In a vehicle the minimap is hidden until D-pad down reveals the HUD, or while the player is wanted.
 //  2. The marker of the current destination is drawn at any distance, as it is while D-pad down is held.
 //
 // All addresses are for 1.0.2.1. Every piece of game code this relies on is compared with the bytes it
@@ -32,6 +32,7 @@ constexpr u32 kImageSize = 0xB06D000;
 struct Code { const char* name; u32 rva; u8 size; u8 bytes[16]; };
 constexpr Code kEvalRules   {"HUD rule evaluation", 0x04DDA0F0, 15, {0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x56,0x57,0x53,0x48,0x83,0xEC,0x20}};
 constexpr Code kInVehicle   {"in-vehicle test",     0x00B43640, 16, {0x56,0x57,0x55,0x53,0x48,0x83,0xEC,0x28,0x89,0xD5,0xBA,0x02,0x00,0x00,0x00,0x44}};
+constexpr Code kWantedLevel {"wanted level",        0x0053C100, 16, {0x56,0x57,0x48,0x83,0xEC,0x28,0xE8,0x45,0x00,0x00,0x00,0x31,0xF6,0x48,0x85,0xC0}};
 constexpr Code kPlayerPed   {"player ped",          0x0517294B, 7,  {0x48,0x8B,0x0D,0xE6,0x44,0x9E,0x05}};
 constexpr Code kRevealGetter{"HUD reveal state",    0x051CC760, 8,  {0x48,0x8B,0x05,0x61,0xC3,0x32,0x02,0xC3}};
 constexpr Code kBlipUpdate  {"marker update",       0x02A57410, 16, {0x56,0x57,0x48,0x83,0xEC,0x28,0x0F,0xB7,0x81,0x14,0x01,0x00,0x00,0xA8,0x01,0x0F}};
@@ -54,13 +55,15 @@ FILE* g_log = nullptr;
 std::wstring g_ini;
 
 // Settings, read again every two seconds so they can be tried in the game.
-std::atomic<bool> s_hide{true}, s_own_button{true}, s_marker{true}, s_missions{true};
+std::atomic<bool> s_hide{true}, s_wanted{true}, s_own_button{true}, s_marker{true}, s_missions{true};
 std::atomic<int> s_show_ms{6000};
 std::atomic<float> s_range_sq{1000.0f * 1000.0f};
 
 // What the hooks saw, for the log.
 std::atomic<bool> g_driving{false}, g_hidden{false}, g_revealed{false}, g_faulted{false};
 std::atomic<u32> g_reveal_mode{0}, g_target[2]{};
+std::atomic<int> g_stars{0};
+bool g_wanted_works = false; // set before the hooks go in
 std::atomic<u64> g_button_until{0}, g_tree_updates{0}, g_marker_updates{0};
 std::atomic<float> g_marker_dist_sq{-1.0f}, g_marker_alpha{-1.0f};
 DWORD g_tls = TLS_OUT_OF_INDEXES;
@@ -98,6 +101,25 @@ bool in_vehicle()
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         g_faulted = true;
         return false;
+    }
+}
+
+// The stars as PLAYER::GET_PLAYER_WANTED_LEVEL gives them, 0 to 6.
+__attribute__((noinline)) int wanted_level_raw()
+{
+    void* ped = at<void*>(reinterpret_cast<void*>(g_base), kPlayerPedPtr);
+    return ped ? reinterpret_cast<int (*)(void*)>(g_base + kWantedLevel.rva)(ped) : 0;
+}
+
+int wanted_level()
+{
+    if (!g_wanted_works)
+        return 0;
+    __try {
+        return wanted_level_raw();
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_faulted = true;
+        return 0;
     }
 }
 
@@ -144,14 +166,16 @@ void on_minimap(HudNode* node)
 
     const u32 mode = reveal_mode();
     const bool driving = in_vehicle();
+    const int stars = wanted_level();
     const bool revealed = mode == kRevealTapA || mode == kRevealTapB || mode == kRevealHeld
         || (s_own_button && GetTickCount64() < g_button_until);
     // A state the game hides itself (menus, cutscenes) is left as it is.
-    const bool hide = s_hide && driving && !revealed && !(node->evaluated & (kStateHidden | kStateDynamicHidden));
+    const bool hide = s_hide && driving && !revealed && !(s_wanted && stars > 0) && !(node->evaluated & (kStateHidden | kStateDynamicHidden));
     if (hide)
         node->evaluated = kStateDynamicHidden;
     g_reveal_mode = mode;
     g_driving = driving;
+    g_stars = stars;
     g_revealed = revealed;
     g_hidden = hide;
 }
@@ -329,6 +353,7 @@ void read_settings()
     };
     auto clamp = [](int v, int low, int high) { return v < low ? low : v > high ? high : v; };
     s_hide = number(L"Minimap", L"HideWhileDriving", 1) != 0;
+    s_wanted = number(L"Minimap", L"ShowWhenWanted", 1) != 0;
     s_own_button = number(L"Minimap", L"OwnButton", 1) != 0;
     s_show_ms = clamp(number(L"Minimap", L"ShowSeconds", 6), 1, 60) * 1000;
     s_marker = number(L"Marker", L"AlwaysShowDestination", 1) != 0;
@@ -371,6 +396,7 @@ void watch()
 {
     bool driving = false, hidden = false, revealed = false, button = false, faulted = false;
     u32 mode = 0, target[2] = {};
+    int stars = 0;
     u64 settings_at = 0, report_at = GetTickCount64() + 10000, markers = 0;
     for (;; Sleep(30)) {
         const u64 now = GetTickCount64();
@@ -385,6 +411,8 @@ void watch()
             log("button: %s", (button = down) ? "down" : "up");
         if (g_reveal_mode != mode)
             log("game reveal state: %u", mode = g_reveal_mode);
+        if (g_stars != stars)
+            log("wanted level: %d", stars = g_stars);
         if (g_driving != driving || g_hidden != hidden || g_revealed != revealed) {
             driving = g_driving, hidden = g_hidden, revealed = g_revealed;
             log("minimap: in vehicle %d, revealed %d, hidden by this mod %d", driving, revealed, hidden);
@@ -418,7 +446,7 @@ DWORD WINAPI start(void*)
     stem.resize(stem.find_last_of(L'.'));
     g_ini = stem + L".ini";
     g_log = _wfopen((stem + L".log").c_str(), L"w");
-    log("QuietHud 0.1 loaded, waiting for the game");
+    log("QuietHud 0.2 loaded, waiting for the game");
     read_settings();
     for (int i = 0; i < 12000 && !find_title(); ++i) // ten minutes
         Sleep(50);
@@ -434,6 +462,8 @@ DWORD WINAPI start(void*)
         log("nothing is changed");
         return 0;
     }
+    const Code* const wanted[] = {&kWantedLevel};
+    g_wanted_works = all_match("wanted level (the minimap does not show for it)", wanted);
     const bool marker_code = all_match("marker", marker);
     if (!detour(kEvalRules, 8, &eval_hook, g_eval)) {
         log("the HUD hook could not be placed: nothing is changed");
